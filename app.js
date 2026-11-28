@@ -401,8 +401,8 @@
     return v == null || !isFinite(n) ? 1 : Math.min(1, Math.max(0, n));
   }
   // 音量：先顶到设定值并保持过半时长再衰减。原来一起音就开始衰减，听感很弱。
-  function beep(freq = 660, duration = 0.12, type = 'sine', gain = 0.15) {
-    if (!state.sound) return;
+  function beep(freq = 660, duration = 0.12, type = 'sine', gain = 0.15, force = false) {
+    if (!force && !state.sound) return;
     // 拉杆按平方折算成增益：人耳对响度是对数感受，线性折算会让下半段几乎没变化
     const vol = clampVolume(state.volume);
     gain *= vol * vol;
@@ -424,9 +424,9 @@
   }
   // 结束铃的一个音：正弦基音 + 少量方波泛音，同样峰值下更响、更穿透。
   // 两层峰值相加不超过 1，不会削波。
-  function bellNote(freq, duration) {
-    beep(freq, duration, 'sine', 0.8);
-    beep(freq, duration, 'square', 0.15);
+  function bellNote(freq, duration, force = false) {
+    beep(freq, duration, 'sine', 0.8, force);
+    beep(freq, duration, 'square', 0.15, force);
   }
   function beepEnd() {
     if (!state.sound) return;
@@ -443,6 +443,91 @@
   function beep30() {
     if (!state.sound) return;
     beep(520, 0.3, 'triangle', 0.7);
+  }
+
+  // 铃声试听：复用与正式倒计时相同的合成参数，不改动静音开关、不干扰计时运行
+  let bellTestTimers = [];
+  let bellRingTimer = null;
+  function clearBellTestTimers() {
+    bellTestTimers.forEach((id) => clearTimeout(id));
+    bellTestTimers = [];
+  }
+  function syncBellPanelState() {
+    const vol = clampVolume(state.volume);
+    const pct = Math.round(vol * 100);
+    const volEl = document.getElementById('bellPanelVol');
+    if (volEl) volEl.textContent = '音量 ' + pct + '%';
+    const tickOffEl = document.getElementById('bellTickOff');
+    if (tickOffEl) tickOffEl.hidden = !!state.tick;
+    const noteEl = document.getElementById('bellPanelNote');
+    if (noteEl) {
+      if (vol <= 0) {
+        noteEl.textContent = '当前音量为 0%，请在设置中调大音量后试听。';
+        noteEl.hidden = false;
+      } else if (!state.sound) {
+        noteEl.textContent = '提示音当前已静音（正式计时不会响铃），点上方仍可试听。';
+        noteEl.hidden = false;
+      } else {
+        noteEl.textContent = '';
+        noteEl.hidden = true;
+      }
+    }
+  }
+  function isBellPanelOpen() {
+    const panel = document.getElementById('bellPanel');
+    return !!(panel && panel.classList.contains('open'));
+  }
+  function setBellPanel(open) {
+    const panel = document.getElementById('bellPanel');
+    const btn = document.getElementById('btnBellTest');
+    if (!panel || !btn) return;
+    if (open) {
+      setStagePanel(false);
+      syncBellPanelState();
+    }
+    panel.classList.toggle('open', open);
+    btn.classList.toggle('active', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  function playBellTest(kind) {
+    clearBellTestTimers();
+    let ringMs = 360;
+    if (kind === 'warn30') {
+      beep(520, 0.3, 'triangle', 0.7, true);
+      ringMs = 380;
+    } else if (kind === 'tick') {
+      beep(880, 0.08, 'square', 0.3, true);
+      ringMs = 240;
+    } else if (kind === 'end') {
+      bellNote(880, 0.3, true);
+      bellTestTimers.push(setTimeout(() => bellNote(660, 0.32, true), 260));
+      bellTestTimers.push(setTimeout(() => bellNote(440, 0.7, true), 560));
+      ringMs = 1300;
+    } else {
+      return;
+    }
+    const btn = document.getElementById('btnBellTest');
+    const panel = document.getElementById('bellPanel');
+    if (bellRingTimer) clearTimeout(bellRingTimer);
+    if (btn) {
+      btn.classList.remove('ringing');
+      void btn.offsetWidth;
+      btn.classList.add('ringing');
+    }
+    if (panel) {
+      panel.querySelectorAll('.bell-panel-item').forEach((item) => {
+        item.classList.toggle('playing', item.dataset.bell === kind);
+      });
+    }
+    bellRingTimer = setTimeout(() => {
+      if (btn) btn.classList.remove('ringing');
+      if (panel) {
+        panel.querySelectorAll('.bell-panel-item.playing').forEach((item) => {
+          item.classList.remove('playing');
+        });
+      }
+      bellRingTimer = null;
+    }, ringMs);
   }
 
   /* ---------------- Rendering ---------------- */
@@ -1684,6 +1769,7 @@
     return document.getElementById('stagePanel').classList.contains('open');
   }
   function setStagePanel(open) {
+    if (open) setBellPanel(false);
     const panel = document.getElementById('stagePanel');
     panel.classList.toggle('open', open);
     document.getElementById('btnAllStages').setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -2242,7 +2328,7 @@
   /* ---------------- Drawer ---------------- */
   const drawer = document.getElementById('drawer');
   const overlay = document.getElementById('overlay');
-  function openDrawer() { setStagePanel(false); drawer.classList.add('open'); overlay.classList.add('show'); }
+  function openDrawer() { setStagePanel(false); setBellPanel(false); drawer.classList.add('open'); overlay.classList.add('show'); }
   function closeDrawer() { drawer.classList.remove('open'); overlay.classList.remove('show'); }
 
   /* ---------------- 开启观众投票 ----------------
@@ -2300,6 +2386,7 @@
     const iconSound = document.getElementById('iconSound');
     const btnSound = document.getElementById('btnSound');
     btnSound.classList.toggle('active', state.sound);
+    syncBellPanelState();
   }
 
   /* ---------------- Event wiring ---------------- */
@@ -2330,7 +2417,22 @@
     });
     document.addEventListener('click', (e) => {
       if (isStagePanelOpen() && !(e.target.closest && e.target.closest('#modeNav'))) setStagePanel(false);
+      if (isBellPanelOpen() && !(e.target.closest && (e.target.closest('#bellPanel') || e.target.closest('#btnBellTest')))) {
+        setBellPanel(false);
+      }
     });
+    const btnBellTest = document.getElementById('btnBellTest');
+    if (btnBellTest) {
+      btnBellTest.addEventListener('click', () => setBellPanel(!isBellPanelOpen()));
+    }
+    const bellPanel = document.getElementById('bellPanel');
+    if (bellPanel) {
+      bellPanel.addEventListener('click', (e) => {
+        const item = e.target.closest && e.target.closest('.bell-panel-item');
+        if (!item) return;
+        playBellTest(item.dataset.bell);
+      });
+    }
     document.querySelectorAll('.add-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         addStage(btn.dataset.add, btn.dataset.type, parseInt(btn.dataset.dur));
@@ -2408,6 +2510,7 @@
       state.volume = clampVolume(Number(e.target.value) / 100);
       document.getElementById('volumeValue').textContent = Math.round(state.volume * 100) + '%';
       e.target.style.setProperty('--val', Math.round(state.volume * 100) + '%');
+      syncBellPanelState();
       saveState();
     });
     // 松手时响一声，直接听到当前音量
@@ -2425,7 +2528,11 @@
     });
 
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && isBellPanelOpen()) { setBellPanel(false); return; }
       if (e.key === 'Escape' && isStagePanelOpen()) { setStagePanel(false); return; }
+      if (isBellPanelOpen() && e.target && e.target.closest && e.target.closest('#bellPanel') && (e.code === 'Space' || e.key === 'Enter')) {
+        return;
+      }
       // Let settings controls keep native Tab / Space keyboard behavior.
       if (drawer.classList.contains('open')) {
         if (e.key === 'Escape') closeDrawer();
