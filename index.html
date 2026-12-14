@@ -17,15 +17,38 @@
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" defer></script>
   <script src="config.js" defer></script>
   <script src="vote-host.js" defer></script>
+  <script src="timer-core.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="projector.js" defer></script>
+  <!-- This clock face is also copied into the isolated projector document. -->
+  <style id="flipFaceStyle">
+    [data-theme="flip"] [data-flap] {
+      display: flex !important; justify-content: center; align-items: center;
+      font-family: Arial, system-ui, sans-serif !important; font-weight: 800 !important;
+      font-variant-numeric: tabular-nums; line-height: 1 !important;
+      letter-spacing: 0 !important; animation: none !important;
+    }
+    [data-flap] > span {
+      display: grid; place-items: center; position: relative; flex: none;
+      width: .65em; height: 1.15em; margin: 0 .018em;
+      font-size: var(--flap-scale, .86em); pointer-events: none;
+      background: linear-gradient(#263e36 50%, #20372f 50%);
+      border: 1px solid #40584f; border-radius: .066em;
+    }
+    [data-flap] > .flap-digit::after {
+      content: ""; position: absolute; top: 50%; inset-inline: 0;
+      height: max(1px, .012em); background: #081a16; opacity: .88;
+    }
+    [data-flap] > .flap-colon { width: .245em; background: none; border: 0; }
+  </style>
 </head>
 <body data-theme="neo">
 <div class="app" id="app">
     <!-- Header -->
     <header>
       <div class="brand">
-        <div class="brand-mark"></div>
-        <textarea class="brand-topic" id="topicInput" placeholder="输入辩题…" rows="2"></textarea>
+        <div class="brand-mark wordmark"><span>JIE'S</span> <strong>DEBATE TIMER</strong></div>
+        <textarea class="brand-topic" id="topicInput" aria-label="辩题" placeholder="输入辩题…" rows="2"></textarea>
       </div>
 
       <!-- 环节导航：一行横向滚动 + 末尾「…」打开全部环节面板 -->
@@ -43,7 +66,14 @@
       </nav>
 
       <div class="header-actions">
-        <button class="icon-btn" id="btnSound" title="提示音 (M)">
+        <button type="button" class="icon-btn" id="btnProjector" aria-label="打开投影窗口" title="打开投影窗口，拖到第二块屏幕后双击全屏">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="13" rx="2"></rect>
+            <path d="m8 21 4-4 4 4M9 10.5h6m-2-2 2 2-2 2"></path>
+          </svg>
+          <span class="action-label">投影</span>
+        </button>
+        <button class="icon-btn" id="btnSound" aria-keyshortcuts="M" title="提示音 (M)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" id="iconSound">
             <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
             <path d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"></path>
@@ -55,7 +85,7 @@
             <path d="M13.73 21a2 2 0 01-3.46 0"></path>
           </svg>
         </button>
-        <button class="icon-btn" id="btnFullscreen" title="全屏 (F)">
+        <button class="icon-btn" id="btnFullscreen" aria-keyshortcuts="F" title="全屏 (F)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
             <path d="M3 7V3h4M17 3h4v4M21 17v4h-4M7 21H3v-4"></path>
           </svg>
@@ -66,11 +96,19 @@
             <path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"></path>
           </svg>
         </button>
-        <button class="icon-btn" id="btnSettings" title="设置">
+        <button class="icon-btn shortcut-trigger" id="btnShortcuts" type="button" title="快捷键" popovertarget="shortcutPanel">
+          <svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+            <path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"></path>
+          </svg>
+          <span class="action-label">快捷键</span>
+        </button>
+        <button class="icon-btn" id="btnSettings" title="设置" aria-controls="drawer" aria-expanded="false" aria-haspopup="dialog">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"></path>
           </svg>
+          <span class="action-label">设置</span>
         </button>
         <div class="bell-panel" id="bellPanel" role="dialog" aria-label="测试倒计时铃声">
           <div class="bell-panel-head">
@@ -140,72 +178,122 @@
 
     <!-- Footer -->
     <footer>
+      <span class="cover-help">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="m4 16 12-12 4 4-12 12H4zM13 7l4 4M12 20h9"></path>
+        </svg>
+        点击上方文字填写比赛信息
+      </span>
       <div class="session-flow" id="sessionFlow">
-        <span class="flow-label">环节</span>
-        <div class="flow-dots" id="flowDots"></div>
+        <div class="flow-position">
+          <span class="flow-label">环节 <b id="stageCounter"></b></span>
+          <div class="flow-dots" id="flowDots" aria-hidden="true"></div>
+        </div>
+        <span class="flow-preview">接下来 <b id="nextStageName"></b></span>
       </div>
 
+      <div class="undo-wrap">
+        <button type="button" class="btn btn-ghost" id="btnUndo" title="暂无可撤销操作" aria-describedby="undoStatus" aria-keyshortcuts="Z Control+z Meta+z" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 0 12h-2"></path>
+          </svg>
+          撤销
+        </button>
+        <span role="status" id="undoStatus"></span>
+      </div>
       <div class="controls">
-        <button class="btn btn-ghost" id="btnPrev" title="上一环节">
+        <button class="btn btn-ghost" id="btnPrev" aria-keyshortcuts="ArrowLeft" title="上一环节 (←)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M15 18l-6-6 6-6"></path>
           </svg>
           上一环节
         </button>
-        <button class="btn btn-ghost" id="btnSwitch" title="切换发言方">
+        <button class="btn btn-ghost" id="btnSwitch" aria-keyshortcuts="S" title="切换发言方 (S)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M7 4v16M7 4L3 8M7 4l4 4M17 20V4M17 20l-4-4M17 20l4-4"></path>
+            <path d="M3 7h18m0 0-4-4m4 4-4 4M21 17H3m0 0 4-4m-4 4 4 4"></path>
           </svg>
-          切换
+          <span>切换<span class="switch-detail">发言方</span></span>
+          <kbd class="action-key" aria-hidden="true">S</kbd>
         </button>
-        <button class="btn btn-primary" id="btnStart">
+        <button class="btn btn-primary" id="btnStart" aria-keyshortcuts="Space" title="开始 / 暂停 (Space)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" id="iconPlay">
             <polygon points="6 4 20 12 6 20 6 4"></polygon>
           </svg>
-          <span id="startLabel">开始</span>
+          <span id="startLabel" aria-live="polite">开始</span>
+          <kbd class="action-key" aria-hidden="true">Space</kbd>
         </button>
-        <button class="btn btn-ghost" id="btnResetAll" title="重置双方">
+        <button class="btn btn-ghost" id="btnResetAll" aria-keyshortcuts="R" title="重置双方 (R)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"></path>
             <path d="M3 3v5h5"></path>
           </svg>
           重置
         </button>
-        <button class="btn btn-ghost" id="btnNext" title="下一环节">
+        <button class="btn btn-ghost" id="btnNext" aria-keyshortcuts="ArrowRight" title="下一环节 (→)">
           下一环节
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M9 6l6 6-6 6"></path>
           </svg>
         </button>
       </div>
-
-      <div class="keyhint">
-        <span><span class="kbd">SPACE</span> 开始/暂停</span>
-        <span><span class="kbd">R</span> 重置</span>
-        <span><span class="kbd">,/.</span> 上/下环节</span>
-      </div>
     </footer>
   </div>
+
+  <div id="projectorStatus" role="status"></div>
+
+  <!-- Static markup only. projector.js imports this into a separate document;
+       only public match text and clocks are rendered, never host DOM. -->
+  <template id="audienceView">
+    <main>
+      <header><div class="projector-identity"><span class="projector-wordmark">JIE'S DEBATE TIMER</span><span id="match"></span></div><span id="stageNumber"></span></header>
+      <h1 id="topic"></h1>
+      <h2 id="stageName"></h2>
+      <section id="teams">
+        <div><small>正方</small><strong id="proName"></strong></div>
+        <span>VS</span>
+        <div><small>反方</small><strong id="conName"></strong></div>
+      </section>
+      <section id="single"><strong id="projectorTime"></strong></section>
+      <section id="duel">
+        <div id="pro"><small>正方</small><strong id="proTime"></strong></div>
+        <div id="con"><small>反方</small><strong id="conTime"></strong></div>
+      </section>
+      <section id="pool"><strong id="poolTurn"></strong><div>共用剩余 <b id="poolLeft"></b></div></section>
+      <section id="standby">请稍候</section>
+      <footer><b id="activeSide"></b><span id="playState"></span></footer>
+    </main>
+    <section id="connectionLost" role="alert">投影已断开<small>请回到主控窗口，重新打开投影。</small></section>
+    <button id="screenFull" type="button" title="双击画面或按 F 全屏">全屏</button>
+  </template>
 
   <div class="credit" aria-hidden="true">created by Bing Jie</div>
 
   <!-- Drawer (Settings / Tweaks) -->
   <div class="overlay" id="overlay"></div>
-  <aside class="drawer" id="drawer">
-    <h3>
-      <span>设置</span>
-      <button class="icon-btn" id="drawerClose">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M18 6L6 18M6 6l12 12"></path>
-        </svg>
-      </button>
-    </h3>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" inert>
+    <div class="settings-head">
+      <h3>
+        <span id="settingsTitle">设置</span>
+        <button class="icon-btn" id="drawerClose" aria-label="关闭设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6L6 18M6 6l12 12"></path>
+          </svg>
+        </button>
+      </h3>
+      <div class="settings-jumps" role="group" aria-label="跳转到设置区块">
+        <button type="button" data-jump="appearanceSettings">外观</button>
+        <button type="button" data-jump="stageSettings">环节</button>
+        <button type="button" data-jump="presetSettings">赛制</button>
+        <button type="button" data-jump="soundSettings">声音</button>
+      </div>
+      <p id="settingsNotice" class="settings-notice" role="status"></p>
+    </div>
 
     <div class="drawer-section">
-      <div class="drawer-section-label">外观</div>
+      <div class="drawer-section-label" role="heading" aria-level="4" id="appearanceSettings" tabindex="-1">外观</div>
       <div class="field-row">
         <span class="field-label">主题</span>
-        <div class="chip-group" id="themeGroup">
+        <div class="chip-group" id="themeGroup" role="group" aria-label="主题">
           <button class="chip active" data-theme="neo">Neo-Brutalism</button>
           <button class="chip" data-theme="arena">赛场之夜</button>
           <button class="chip" data-theme="academy">学院典雅</button>
@@ -213,6 +301,7 @@
           <button class="chip" data-theme="broadcast">电视转播</button>
           <button class="chip" data-theme="terminal">复古终端</button>
           <button class="chip" data-theme="poster">红蓝对决</button>
+          <button class="chip" data-theme="flip">翻牌钟</button>
         </div>
       </div>
       <div class="background-settings">
@@ -246,9 +335,9 @@
     </div>
 
     <div class="drawer-section">
-      <div class="drawer-section-label" style="display:flex;justify-content:space-between;align-items:center;">
+      <div class="drawer-section-label" role="heading" aria-level="4" id="stageSettings" tabindex="-1">
         <span>环节设置</span>
-        <span style="font-size:9px;opacity:.7">拖拽排序 · 可增删</span>
+        <span class="stage-hint">拖拽排序 · 可增删</span>
       </div>
       <div id="stagesList" class="stages-list"></div>
       <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
@@ -256,19 +345,19 @@
         <button class="chip add-chip" data-add="立论" data-type="single" data-dur="180">+ 立论</button>
         <button class="chip add-chip" data-add="质询" data-type="single" data-dur="90">+ 质询</button>
         <button class="chip add-chip" data-add="对辩" data-type="duel" data-dur="120">+ 对辩</button>
-        <button class="chip add-chip" data-add="自由辩论" data-type="single" data-dur="240">+ 自由辩论</button>
+        <button class="chip add-chip" data-add="自由辩论" data-type="single" data-dur="240">+ 自由辩论（单计时）</button>
         <button class="chip add-chip" data-add="结辩" data-type="single" data-dur="180">+ 结辩</button>
         <button class="chip add-chip" data-add="自定义" data-type="single" data-dur="120">+ 自定义</button>
       </div>
-      <div style="font-size:10px;color:var(--ink-3);line-height:1.6;margin-top:8px;">
+      <div class="stage-help">
         双计时环节可点「交锋 / 独立」切换：<b>交锋</b>一方时间用完自动接续对方（自由辩、对辩）；<b>独立</b>一方用完就停，对方时间原地保留（质询、申论）。默认按环节名判断。
       </div>
     </div>
 
     <div class="drawer-section">
-      <div class="drawer-section-label">计时器存储</div>
+      <div class="drawer-section-label" role="heading" aria-level="4" id="presetSettings" tabindex="-1">计时器存储</div>
       <div class="preset-create">
-        <input type="text" class="input input-text preset-name-input" id="presetNameInput" maxlength="24" placeholder="计时器名称，例如：校赛决赛">
+        <input type="text" class="input input-text preset-name-input" id="presetNameInput" aria-label="计时器名称" maxlength="24" placeholder="计时器名称，例如：校赛决赛">
         <button class="preset-new-btn" id="savePresetBtn">＋ 新建</button>
       </div>
       <div class="preset-create-meta">
@@ -285,7 +374,7 @@
         <span id="shareStatus" class="preset-status" role="status" aria-live="polite"></span>
       </div>
       <div class="preset-create">
-        <input type="text" class="input input-text preset-name-input" id="shareCodeInput" autocomplete="off" spellcheck="false" placeholder="粘贴别人分享的赛制代码">
+        <input type="text" class="input input-text preset-name-input" id="shareCodeInput" aria-label="赛制代码" autocomplete="off" spellcheck="false" placeholder="粘贴别人分享的赛制代码">
         <button class="preset-new-btn" id="importFormatBtn" type="button">导入</button>
       </div>
       <div class="preset-hint">点「分享赛制」复制当前环节设置的代码发给对方；对方粘贴到输入框再点「导入」，就得到同样的赛制。包含环节名称、时长、单 / 双计时和辩题，不含主题、背景和队伍。</div>
@@ -294,20 +383,20 @@
     <div class="drawer-section">
       <div class="drawer-section-label">双方命名</div>
       <div class="field-row">
-        <span class="field-label">正方</span>
+        <label class="field-label" for="proName">正方</label>
         <input type="text" class="input input-text" id="proName">
       </div>
       <div class="field-row">
-        <span class="field-label">反方</span>
+        <label class="field-label" for="conName">反方</label>
         <input type="text" class="input input-text" id="conName">
       </div>
     </div>
 
     <div class="drawer-section">
-      <div class="drawer-section-label">声音</div>
+      <div class="drawer-section-label" role="heading" aria-level="4" id="soundSettings" tabindex="-1">声音</div>
       <div class="field-row">
-        <span class="field-label">提示音</span>
-        <div class="switch on" id="swSound"></div>
+        <label class="field-label" for="swSound">提示音</label>
+        <button type="button" class="switch on" id="swSound" role="switch" aria-checked="true"></button>
       </div>
       <div class="field-row">
         <span class="field-label">音量</span>
@@ -317,34 +406,42 @@
         </div>
       </div>
       <div class="field-row">
-        <span class="field-label">最后10秒逐秒</span>
-        <div class="switch on" id="swTick"></div>
+        <label class="field-label" for="swTick">最后10秒逐秒</label>
+        <button type="button" class="switch on" id="swTick" role="switch" aria-checked="true"></button>
       </div>
     </div>
 
     <div class="drawer-section">
       <div class="drawer-section-label">赛程流程</div>
       <div class="field-row">
-        <span class="field-label">自动推进到下一环节</span>
-        <div class="switch" id="swAutoFlow"></div>
+        <label class="field-label" for="swAutoFlow">自动推进到下一环节</label>
+        <button type="button" class="switch" id="swAutoFlow" role="switch" aria-checked="false"></button>
       </div>
       <div class="field-row">
-        <span class="field-label">开启观众投票</span>
-        <div class="switch" id="swVoteEnabled"></div>
+        <label class="field-label" for="swVoteEnabled">开启观众投票</label>
+        <button type="button" class="switch" id="swVoteEnabled" role="switch" aria-checked="false"></button>
       </div>
       <div style="font-size:11px; color: var(--ink-3); line-height: 1.5; margin-top: 8px; font-family: 'JetBrains Mono', monospace; letter-spacing: 0.05em;" id="flowText"></div>
     </div>
 
     <div class="drawer-section">
-      <div class="drawer-section-label">快捷键</div>
-      <div style="display:grid; gap:8px; font-size: 12px; color: var(--ink-2);">
-        <div style="display:flex; justify-content: space-between;"><span>开始 / 暂停</span><span class="kbd">SPACE</span></div>
-        <div style="display:flex; justify-content: space-between;"><span>重置</span><span class="kbd">R</span></div>
-        <div style="display:flex; justify-content: space-between;"><span>切换对辩方</span><span class="kbd">1 / 2 / 点击</span></div>
-        <div style="display:flex; justify-content: space-between;"><span>上一 / 下一环节</span><span class="kbd">← / → / TAB</span></div>
-        <div style="display:flex; justify-content: space-between;"><span>全屏</span><span class="kbd">F</span></div>
-        <div style="display:flex; justify-content: space-between;"><span>提示音</span><span class="kbd">M</span></div>
-      </div>
+      <button class="btn shortcut-trigger" id="showShortcuts" popovertarget="shortcutPanel" type="button">查看快捷键</button>
+      <section id="shortcutPanel" popover aria-labelledby="shortcutTitle">
+        <div class="shortcut-head">
+          <strong id="shortcutTitle">快捷键</strong>
+          <button class="icon-btn shortcut-trigger" popovertarget="shortcutPanel" popovertargetaction="hide" aria-label="关闭快捷键" type="button">×</button>
+        </div>
+        <dl>
+          <dt>开始 / 暂停</dt><dd><kbd>Space</kbd></dd>
+          <dt>上一环节 / 下一环节</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+          <dt>重置当前环节</dt><dd><kbd>R</kbd></dd>
+          <dt>撤销上一步并暂停</dt><dd><kbd>Z</kbd></dd>
+          <dt>指定正方 / 反方并计时</dt><dd><kbd>1</kbd> <kbd>2</kbd></dd>
+          <dt>切换发言方，保留暂停状态</dt><dd><kbd>S</kbd></dd>
+          <dt>全屏</dt><dd><kbd>F</kbd></dd>
+          <dt>开关提示音</dt><dd><kbd>M</kbd></dd>
+        </dl>
+      </section>
     </div>
   </aside>
 

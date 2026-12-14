@@ -10,10 +10,11 @@
 
 ```text
 index.html -> style.css
-index.html -> app.js
+index.html -> timer-core.js -> app.js
+index.html -> vote-core.js -> vote-host.js（可选在线投票）
 ```
 
-没有构建依赖、没有框架、没有后端。
+计时器可离线运行，无框架或第三方构建依赖。可选投票使用外部库与 Supabase，配置见 VOTING.md。
 
 ## 构建方式
 
@@ -21,7 +22,8 @@ index.html -> app.js
 
 - `index.html`
 - `style.css`
-- `app.js`
+- `timer-core.js`、`app.js`
+- `vote-core.js`、`vote-host.js`（部署配置与 CDN 库仍为外部引用）
 
 然后把 CSS 和 JS 内联，输出：
 
@@ -36,7 +38,13 @@ CSS 内联到原 `<link>` 的位置，JS 必须内联到 `</body>` 之前 ——
 
 ## JavaScript 结构
 
-`app.js` 是一个 IIFE，避免向全局暴露状态。
+`timer-core.js` 暴露 `window.TimerCore`，Node 测试通过 CommonJS 引入同一实现。
+`single`、`duel`、`pool` 接收当前时钟和真实经过秒数，返回 `{ clock, cue, stopped }`，不修改输入或访问 DOM。
+交锋将跨帧溢出的时间计入接续方；独立不扣另一方；时间池按跨过的发言轮次决定当前方。
+剩余时间向上取整，已用时间向下取整。跳帧时仅发一个最紧急的声音（结束 > 倒数 > 提醒）。
+`createAutoAdvance` 封装可取消的单次延时，触发前再次核对当前与下一环节、剩余时间、开关和运行状态。
+
+`app.js` 是一个 IIFE，负责浏览器状态与交互，不向全局暴露比赛状态。
 
 主要区域：
 
@@ -44,7 +52,7 @@ CSS 内联到原 `<link>` 的位置，JS 必须内联到 `</body>` 之前 ——
 - storage：`saveState()`、`loadState()`、预设存储。
 - audio：提示音和倒计时声音。
 - render：`renderCover()`、`renderSingle()`、`renderDuel()`、`renderModeTabs()`。
-- timer loop：`loop()`、`checkBeeps()`、`handleTimeUp()`。
+- timer loop：`loop()` 使用同一单调时钟的启动时间与 rAF 时间戳，把时差传入 TimerCore，并执行渲染、铃声和自动前进。
 - controls：开始、重置、上一环节、下一环节。
 - drawer：设置抽屉和环节编辑。
 - init：加载状态、渲染、绑定事件。
@@ -63,6 +71,9 @@ CSS 内联到原 `<link>` 的位置，JS 必须内联到 `</body>` 之前 ——
 - `proName` / `conName`：正反方学校名，只用于首页和设置。
 - `remaining`：单计时剩余秒数。
 - `duel`：双计时剩余秒数和当前方。
+- `pool`：共享余时、本轮余时和当前方。
+
+`npm run check` 同时运行纯时钟测试与模拟 DOM/帧时钟的交互回归。
 
 环节对象里还有一个可选字段 `duelFlow`：
 

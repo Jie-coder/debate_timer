@@ -48,7 +48,14 @@ function makeNode(tag) {
   // otherwise stale rows survive a re-render and hide real bugs
   Object.defineProperty(n, 'innerHTML', {
     get() { return this._html; },
-    set(v) { this._html = String(v); this.children.length = 0; this._q.clear(); },
+    set(v) {
+      this._html = String(v); this.children.length = 0; this._q.clear();
+      // The real DOM replaces these nodes (and their handlers) on every render.
+      if (this.id === 'stage') {
+        for (const id of ['btnResetSingle', 'btnResetPro', 'btnResetCon', 'panelPro', 'panelCon',
+          'duelFlowToggle', 'poolReset', 'poolSwitch', 'poolSide_pro', 'poolSide_con']) byId.delete(id);
+      }
+    },
   });
   return n;
 }
@@ -88,12 +95,17 @@ const localStorage = {
 };
 
 let rafCb = null;
+let clock = 1000;
+const pending = new Map();
+let timerId = 0;
 const sandbox = {
   document, localStorage, console,
-  setTimeout, clearTimeout, setInterval, clearInterval,
+  setTimeout(fn, ms) { pending.set(++timerId, { fn, ms }); return timerId; },
+  clearTimeout(id) { pending.delete(id); },
+  setInterval() { return 1; }, clearInterval() {},
   requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
   cancelAnimationFrame: () => { rafCb = null; },
-  performance: { now: () => 0 },
+  performance: { now: () => clock },
   navigator: { userAgent: 'node' },
 };
 sandbox.window = sandbox;
@@ -106,6 +118,7 @@ sandbox.window.AudioContext = function () {
 };
 
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'timer-core.js'), 'utf8'), sandbox, { filename: 'timer-core.js' });
 vm.runInContext(src, sandbox, { filename: 'app.js' });
 
 /* ---- helpers to drive the app ---- */
@@ -141,7 +154,6 @@ function duelSnapshot() {
 }
 // burn `sec` seconds of wall clock through the rAF loop in ~50ms steps.
 // The clock is monotonic across calls, like a real rAF timestamp.
-let clock = 1000;
 function advance(sec) {
   const start = clock;
   const end = start + sec * 1000;
@@ -277,6 +289,166 @@ check('flow pill visible on duel stages', rowNamed('对辩').querySelector('.sta
   check('single: Space after time up does not restart', [advance(3), el('timeDisplay').textContent], [0, '00:00']);
   key('r');
   check('single: reset restores full time', el('timeDisplay').textContent, '00:10');
+}
+
+/* ---- 7. end-of-stage auto flow is single-use and can be cancelled ---- */
+{
+  const current = () => JSON.parse(localStorage.getItem('debate-timer-v2')).currentId;
+  function finishSingle() {
+    key(' ');
+    advance(9.5);
+    check('last half second: positive remaining while running', [el('timeDisplay').textContent, el('startLabel').textContent], ['00:01', '暂停']);
+    advance(0.5);
+    check('exact zero stops now', [el('timeDisplay').textContent, el('startLabel').textContent], ['00:00', '已结束']);
+    const jobs = Array.from(pending.values()).filter(t => t.ms === 1200);
+    check('exactly one advance scheduled', jobs.length, 1);
+    return jobs[0].fn; // simulate a callback queued immediately before cancellation
+  }
+  el('swAutoFlow').click();
+  const afterNext = finishSingle();
+  el('btnNext').click();
+  afterNext();
+  check('manual next does not double-skip', current(), 's3');
+  key('ArrowLeft');
+  key('r');
+  const afterReset = finishSingle();
+  el('btnResetSingle').click();
+  afterReset();
+  check('reset restores time and label without advancing', [current(), el('timeDisplay').textContent, el('startLabel').textContent], ['s2', '00:10', '开始']);
+  const afterDisable = finishSingle();
+  el('swAutoFlow').click();
+  el('swAutoFlow').click();
+  afterDisable();
+  check('disabled then re-enabled does not revive pending advance', current(), 's2');
+  key('r');
+  const advanceOnce = finishSingle();
+  advanceOnce();
+  advanceOnce();
+  check('uninterrupted auto advance fires once', current(), 's3');
+  check('auto advance creates no undo', el('btnUndo').disabled, true);
+  pending.clear(); // the simulated callback has fired
+}
+
+/* ---- 8. keyboard navigation should not act on editor input or key repeat ---- */
+{
+  for (const opts of [{ repeat: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true },
+    { target: { isContentEditable: true } }, { isComposing: true }]) key('ArrowRight', opts);
+  key('Tab');
+  check('Tab, modifier keys and text editing preserve current stage', JSON.parse(localStorage.getItem('debate-timer-v2')).currentId, 's3');
+  check('next-stage preview', [el('stageCounter').textContent, el('nextStageName').textContent], ['3 / 7', '对辩']);
+  key('ArrowRight');
+  key('r');
+  key('s');
+  key(' ');
+  advance(1);
+  check('S switches the duel before start', [duelSnapshot().pro, duelSnapshot().con], ['00:10', '00:09']);
+}
+
+/* ---- 9. One correction restores the exact pre-action clock, always paused. ---- */
+const view = () => sandbox.DebateProjectorState();
+{
+  key('z'); // undo S above, even though a second has run on the other side
+  check('undo S restores the original side and time', [view().duel, view().running, el('btnUndo').disabled],
+    [{ pro: 10, con: 10, active: 'pro' }, false, true]);
+  key(' ');
+  clock += 1234; // click between frames
+  key('2');
+  check('switch charges elapsed time to previous speaker', view().duel.pro, 8.766);
+  advance(1);
+  key('z', { ctrlKey: true, target: makeNode('input') });
+  check('native input undo never changes the clock', view().duel.active, 'con');
+  key('z', { ctrlKey: true });
+  check('Ctrl+Z restores exact fractional solo clock', [view().duel, view().running],
+    [{ pro: 8.766, con: 10, active: 'pro' }, false]);
+  key('z');
+  check('undo consumes a single entry', [view().duel.pro, el('btnUndo').disabled], [8.766, true]);
+  el('btnResetPro').click();
+  check('individual reset', view().duel.pro, 10);
+  el('btnUndo').click();
+  check('button undoes individual reset', view().duel.pro, 8.766);
+  el('panelCon').click();
+  advance(0.5);
+  key('z', { metaKey: true });
+  check('panel tap is reversible', [view().duel, view().running], [{ pro: 8.766, con: 10, active: 'pro' }, false]);
+  key('ArrowRight');
+  key(' ');
+  advance(0.5);
+  key('z');
+  check('undo stage jump', [view().id, view().duel.pro, view().running], ['s4', 8.766, false]);
+  key('ArrowRight');
+  check('wrong stage recovers unspent time too', view().remaining, view().duration);
+  key('ArrowRight');
+  key('r');
+  key(' ');
+  advance(3);
+  key('2');
+  advance(1);
+  key('z');
+  check('relay correction preserves both sides', [view().duelFlow, view().duel, view().running],
+    ['relay', { pro: 7, con: 10, active: 'pro' }, false]);
+  el('btnResetAll').click();
+  el('duelFlowToggle').click();
+  check('flow configuration invalidates undo', el('btnUndo').disabled, true);
+}
+
+{
+  goToStage('反方质询');
+  key('r');
+  key(' ');
+  advance(3.5);
+  const beforeReset = view().remaining;
+  el('btnResetSingle').click();
+  key(' ');
+  advance(10);
+  const stale = Array.from(pending.values()).find(t => t.ms === 1200).fn;
+  key('z');
+  stale();
+  check('undo a reset cancels later auto advance', [view().id, view().remaining, view().running], ['s2', beforeReset, false]);
+  key(' ');
+  advance(6.5);
+  key('ArrowLeft');
+  key('z');
+  check('undo manual previous after zero does not rearm auto advance',
+    [view().id, view().remaining, view().running, Array.from(pending.values()).some(t => t.ms === 1200)], ['s2', 0, false, false]);
+  check('correction state not in storage', /undo|lastAction|runtimeCache/.test(localStorage.getItem('debate-timer-v2')), false);
+}
+
+/* ---- 10. Shared pool side, turn and absolute clock; projection only gets copies. ---- */
+{
+  el('pool').parentElement = { clientHeight: 0 }; // fake DOM has no layout
+  const preset = el('presetList').children.find(e => e.innerHTML.includes('雅哲杯'));
+  preset.querySelector('[data-action="load"]').click();
+  check('preset load clears correction', el('btnUndo').disabled, true);
+  goToStage('自由辩论');
+  key(' ');
+  advance(3.5);
+  const beforeSwitch = view().pool;
+  el('poolSide_con').click();
+  advance(2);
+  key('z');
+  check('shared pool switch restores exact turn and total', [view().pool.left, view().pool.turn, view().pool.active, view().running],
+    [beforeSwitch.left, beforeSwitch.turn, 'pro', false]);
+  const exposed = view();
+  const priorPro = exposed.duel.pro;
+  exposed.pool.left = 0;
+  exposed.duel.pro = 0;
+  check('projection snapshot cannot mutate host', [view().pool.left, view().duel.pro], [beforeSwitch.left, priorPro]);
+  key(' ');
+  document.hidden = true;
+  clock += 23000;
+  sandbox.DebateProjectorPulse();
+  sandbox.DebateProjectorPulse();
+  document.hidden = false;
+  const seconds = n => Number(n.toFixed(9));
+  check('host pulse catches up once across a pool handoff; no auto undo',
+    [seconds(view().pool.left), seconds(view().pool.turn), view().pool.active, el('btnUndo').disabled], [573.5, 23.5, 'con', true]);
+  advance(1);
+  check('resumed rAF does not double count elapsed time', seconds(view().pool.left), 572.5);
+  const priorPool = view().pool;
+  el('poolReset').click();
+  key('z');
+  check('pool reset restores both clocks and pauses',
+    [view().pool.left, view().pool.turn, view().pool.active, view().running], [priorPool.left, priorPool.turn, 'con', false]);
 }
 
 console.log(fails === 0 ? '\nALL PASS' : '\n' + fails + ' FAILED');

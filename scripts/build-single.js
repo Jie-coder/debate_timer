@@ -4,7 +4,9 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const indexPath = path.join(root, 'index.html');
 const cssPath = path.join(root, 'style.css');
+const timerCorePath = path.join(root, 'timer-core.js');
 const jsPath = path.join(root, 'app.js');
+const projectorPath = path.join(root, 'projector.js');
 const voteCorePath = path.join(root, 'vote-core.js');
 const voteHostPath = path.join(root, 'vote-host.js');
 const distDir = path.join(root, 'dist');
@@ -24,6 +26,8 @@ function buildSingleHtml() {
   let html = read(indexPath);
   const css = read(cssPath);
   const js = read(jsPath);
+  const projector = read(projectorPath);
+  const timerCoreJs = read(timerCorePath);
   const voteCoreJs = read(voteCorePath);
   const voteHostJs = read(voteHostPath);
 
@@ -42,8 +46,10 @@ function buildSingleHtml() {
   // `defer` is ignored on inline scripts, so the bundle must be emitted at the
   // end of <body>. Inlining it into <head> makes it run before the markup
   // exists and every getElementById() at init returns null.
+  html = html.replace(/\s*<script src="timer-core\.js" defer><\/script>/u, '');
   html = html.replace(/\s*<script src="app\.js" defer><\/script>/u, '');
-  const inlineJs = asInlineScript(voteCoreJs) + asInlineScript(voteHostJs) + asInlineScript(js);
+  html = html.replace(/\s*<script src="projector\.js" defer><\/script>/u, '');
+  const inlineJs = [voteCoreJs, voteHostJs, timerCoreJs, js, projector].map(asInlineScript).join('');
   html = html.replace(/<\/body>/u, () => inlineJs + '</body>');
 
   fs.mkdirSync(distDir, { recursive: true });

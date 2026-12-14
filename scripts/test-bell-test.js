@@ -158,6 +158,7 @@ sandbox.window.AudioContext = function () {
 };
 
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'timer-core.js'), 'utf8'), sandbox, { filename: 'timer-core.js' });
 vm.runInContext(src, sandbox, { filename: 'app.js' });
 
 // 1. 打开 / 关闭浮层

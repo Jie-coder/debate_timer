@@ -5,7 +5,9 @@ const root = path.resolve(__dirname, '..');
 const files = {
   index: path.join(root, 'index.html'),
   css: path.join(root, 'style.css'),
+  timerCore: path.join(root, 'timer-core.js'),
   js: path.join(root, 'app.js'),
+  projector: path.join(root, 'projector.js'),
   voteCore: path.join(root, 'vote-core.js'),
   voteHost: path.join(root, 'vote-host.js'),
   vote: path.join(root, 'vote.html'),
@@ -31,7 +33,9 @@ const voteHostJs = read(files.voteHost);
 const voteHtml = read(files.vote);
 const configExample = read(files.configExample);
 
+new Function(read(files.timerCore));
 new Function(js);
+new Function(read(files.projector));
 new Function(voteCoreJs);
 new Function(voteHostJs);
 
@@ -51,7 +55,11 @@ assert(voteHtml.includes('room'), 'vote.html must read the room query param');
 assert(configExample.includes('DEBATE_VOTE_CONFIG'), 'config.example.js must define window.DEBATE_VOTE_CONFIG');
 
 assert(index.includes('<link rel="stylesheet" href="style.css">'), 'index.html must load style.css');
-assert(index.includes('<script src="app.js" defer></script>'), 'index.html must load app.js');
+const timerAt = index.indexOf('<script src="timer-core.js" defer></script>');
+const appAt = index.indexOf('<script src="app.js" defer></script>');
+const projectorAt = index.indexOf('<script src="projector.js" defer></script>');
+assert(timerAt >= 0 && appAt > timerAt, 'index.html must load timer-core.js before app.js');
+assert(projectorAt > appAt, 'index.html must load projector.js after app.js');
 assert(index.includes('id="stage"'), 'index.html must include the stage mount');
 assert(js.includes("type: 'cover'"), 'app.js must include the cover stage');
 assert(js.includes('function renderCover()'), 'app.js must render the cover page');

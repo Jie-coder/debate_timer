@@ -2,8 +2,10 @@
 'use strict';
 
 /* ============================================================
-     Debate Timer — core logic
+     Debate Timer — state, presentation and controls
      ============================================================ */
+  const timer = window.TimerCore;
+  const autoAdvance = timer.createAutoAdvance();
   const DEFAULT_STAGES = [
     { id: 'cover', name: '\u9996\u9875', type: 'cover', duration: 0 },
     { id: 's1', name: '\u6b63\u65b9\u9648\u8bcd', type: 'single', duration: 180 },
@@ -201,6 +203,7 @@
   function curDuration() { return curStage().duration; }
   function curName() { return curStage().name; }
   function ensureCoverStage() {
+    clearUndo();
     const base = DEFAULT_STAGES.find(s => s.type === 'cover') || { id: 'cover', name: '\u9996\u9875', type: 'cover', duration: 0 };
     if (!Array.isArray(state.stages)) state.stages = [];
     let coverIndex = state.stages.findIndex(s => s.type === 'cover' || s.id === 'cover');
@@ -236,6 +239,7 @@
      调用后同样必须重新 renderStagesList()。关闭投票时整段移除，且绝不
      写进计时器预设（见 cloneStages()）。 */
   function ensureVoteStages() {
+    clearUndo();
     if (!Array.isArray(state.stages)) state.stages = [];
     const takeOut = (match) => {
       const idx = state.stages.findIndex(match);
@@ -539,6 +543,51 @@
     const m = Math.floor(abs / 60);
     const s = Math.floor(abs % 60);
     return (over ? '-' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  function formatCountdown(seconds) {
+    return formatTime(timer.countdown(seconds));
+  }
+
+  // A static, non-flashing split clock. The projection uses the very same
+  // renderer and its own DOM; neither window creates a second countdown.
+  function flipFace(el, text, seconds, enabled) {
+    if (!enabled) {
+      if (el.dataset.flap) {
+        delete el.dataset.flap;
+        el.removeAttribute('aria-label');
+        el.removeAttribute('role');
+        el.style.removeProperty('--flap-scale');
+        el.textContent = text;
+      } else if (el.textContent !== text) el.textContent = text;
+      return;
+    }
+    if (el.dataset.flap && el.getAttribute('aria-label') === text && el.firstElementChild) return;
+    el.dataset.flap = seconds <= 10 ? 'cue' : 'normal';
+    el.setAttribute('role', 'timer');
+    el.setAttribute('aria-label', text);
+    if (el.children.length !== text.length) {
+      el.style.setProperty('--flap-scale', (.86 * Math.min(1, 4 / Math.max(1, text.length - 1))) + 'em');
+      el.replaceChildren(...Array.from(text, char => {
+        const tile = el.ownerDocument.createElement('span');
+        tile.className = char === ':' ? 'flap-colon' : 'flap-digit';
+        tile.setAttribute('aria-hidden', 'true');
+        return tile;
+      }));
+    }
+    for (let i = 0; i < text.length; i++) {
+      if (el.children[i].textContent !== text[i]) el.children[i].textContent = text[i];
+    }
+  }
+  window.DebateFlipFace = flipFace;
+
+  // Keep the DOM stable between whole-second changes, even on 120 Hz displays.
+  function displayTime(el, text, className, seconds) {
+    if (!el) return;
+    if (seconds !== undefined && (state.theme === 'flip' || el.dataset.flap)) {
+      flipFace(el, text, seconds, state.theme === 'flip');
+    } else if (el.textContent !== text) el.textContent = text;
+    if (className && el.className !== className) el.className = className;
   }
 
   function renderStage() {
@@ -973,7 +1022,7 @@
     stage.innerHTML = `
       <div class="single-timer">
         <div class="single-label">${escapeHtml(name)}</div>
-        <div class="single-time editable-time" id="timeDisplay" data-target="single">${formatTime(state.remaining)}</div>
+        <div class="single-time editable-time" id="timeDisplay" data-target="single">${formatCountdown(state.remaining)}</div>
         <div class="progress-wrap">
           <div class="progress-meta">
             <span id="elapsedLabel">已用 00:00</span>
@@ -990,12 +1039,7 @@
           </button>
         </div>
       </div>`;
-    document.getElementById('btnResetSingle').addEventListener('click', () => {
-      state.running = false;
-      state.remaining = curDuration();
-      updateStartButton();
-      updateTimes();
-    });
+    document.getElementById('btnResetSingle').addEventListener('click', manualReset);
     wireEditableTime();
   }
 
@@ -1016,9 +1060,11 @@
     if (target !== 'single' && isTouchDevice()) return;
     const cur = target === 'single' ? state.remaining
               : target === 'pro' ? state.duel.pro : state.duel.con;
-    const initial = formatTime(Math.max(0, Math.ceil(cur)));
+    autoAdvance.cancel();
+    const initial = formatCountdown(cur);
     el.classList.add('editing');
     const orig = el.textContent;
+    if (el.dataset.flap) flipFace(el, initial, cur, false);
     el.contentEditable = 'true';
     el.textContent = initial;
     const range = document.createRange();
@@ -1027,14 +1073,16 @@
     sel.removeAllRanges(); sel.addRange(range);
     el.focus();
     const finish = (commit) => {
-      el.contentEditable = 'false';
-      el.classList.remove('editing');
+      // Disabling contentEditable can synchronously blur and commit an Escape.
       el.removeEventListener('blur', onBlur);
       el.removeEventListener('keydown', onKey);
+      el.contentEditable = 'false';
+      el.classList.remove('editing');
       if (commit) {
         const v = parseTimeStr(el.textContent.trim());
         if (v != null && v >= 0) {
           // update both duration of stage and remaining
+          clearUndo();
           const stg = curStage();
           stg.duration = Math.max(10, v || 10);
           if (target === 'single') state.remaining = v;
@@ -1051,10 +1099,12 @@
           saveState();
           renderStagesList();
           renderStage();
+          updateStartButton();
           return;
         }
       }
       el.textContent = orig;
+      if (state.theme === 'flip') updateTimes();
     };
     const onBlur = () => finish(true);
     const onKey = (e) => {
@@ -1089,7 +1139,7 @@
             <div class="duel-side-name" id="proNameEl">\u6b63\u65b9</div>
             <div class="duel-status"></div>
           </div>
-          <div class="duel-time editable-time" id="proTime" data-target="pro">${formatTime(state.duel.pro)}</div>
+          <div class="duel-time editable-time" id="proTime" data-target="pro">${formatCountdown(state.duel.pro)}</div>
           <button class="duel-reset-btn" id="btnResetPro" title="重置正方">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>重置</span>
@@ -1102,7 +1152,7 @@
             <div class="duel-side-name" id="conNameEl">\u53cd\u65b9</div>
             <div class="duel-status"></div>
           </div>
-          <div class="duel-time editable-time" id="conTime" data-target="con">${formatTime(state.duel.con)}</div>
+          <div class="duel-time editable-time" id="conTime" data-target="con">${formatCountdown(state.duel.con)}</div>
           <button class="duel-reset-btn" id="btnResetCon" title="重置反方">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 109-9 9.75 9.75 0 00-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>重置</span>
@@ -1123,28 +1173,22 @@
       // 计时中或触屏上点数字和点面板别处一样（否则手机上经常点了没反应）
       if (e.target.closest('.editable-time') && !state.running && !isTouchDevice()) return;
       if (curMode() !== 'duel') return;
-      if (!state.running) { state.duel.active = side; toggleRun(); }
-      else { state.duel.active = state.duel.active === 'pro' ? 'con' : 'pro'; }
-      updateDuelActive();
+      if (state.running) switchDuelSide();
+      else selectDuelSide(side);
     };
     document.getElementById('panelPro').addEventListener('click', onPanelTap('pro'));
     document.getElementById('panelCon').addEventListener('click', onPanelTap('con'));
-    document.getElementById('btnResetPro').addEventListener('click', (e) => {
+    const resetSide = side => e => {
       e.stopPropagation();
-      state.duel.pro = curDuration();
-      const rt = getRuntime(curStage().id);
-      if (rt) rt.duelPro = state.duel.pro;
+      tickAt(performance.now());
+      rememberAction('重置', side);
+      state.duel[side] = curDuration();
+      saveCurrentRuntime();
       updateTimes();
       updateDuelActive();
-    });
-    document.getElementById('btnResetCon').addEventListener('click', (e) => {
-      e.stopPropagation();
-      state.duel.con = curDuration();
-      const rt = getRuntime(curStage().id);
-      if (rt) rt.duelCon = state.duel.con;
-      updateTimes();
-      updateDuelActive();
-    });
+    };
+    document.getElementById('btnResetPro').addEventListener('click', resetSide('pro'));
+    document.getElementById('btnResetCon').addEventListener('click', resetSide('con'));
     wireEditableTime();
     // 恢复缓存里的当前方 / 已结束状态，而不是永远显示正方在跑
     updateDuelActive();
@@ -1178,13 +1222,13 @@
       <div class="pool" id="pool">
         <div class="pool-head">
           <span class="pool-title">${head}</span>
-          <span class="pool-shared">共用 <b id="poolHeadLeft">${formatTime(state.pool.left)}</b></span>
+          <span class="pool-shared">共用 <b id="poolHeadLeft">${formatCountdown(state.pool.left)}</b></span>
         </div>
         <div class="pool-sides">${sideBtn('pro')}<span class="pool-vs">VS</span>${sideBtn('con')}</div>
         <div class="pool-turn" id="poolTurn">${Math.ceil(state.pool.turn)}</div>
         <div class="pool-turn-meta"><span>本次发言</span><span>上限 ${poolTurnCap(stg)} 秒</span></div>
         <div class="pool-bar pool-bar-turn"><div class="pool-bar-fill" id="poolTurnFill"></div></div>
-        <div class="pool-left-row">双方共用剩余 <b id="poolLeft">${formatTime(state.pool.left)}</b></div>
+        <div class="pool-left-row">双方共用剩余 <b id="poolLeft">${formatCountdown(state.pool.left)}</b></div>
         <div class="pool-bar pool-bar-left"><div class="pool-bar-fill" id="poolLeftFill"></div></div>
         <div class="pool-actions">
           <button type="button" class="pool-btn" id="poolSwitch" title="换边并重置单次发言（S）">⇄ 换到反方</button>
@@ -1192,7 +1236,7 @@
         </div>
       </div>`;
     document.getElementById('poolSwitch').addEventListener('click', (e) => { e.currentTarget.blur(); switchPoolSide(); });
-    document.getElementById('poolReset').addEventListener('click', (e) => { e.currentTarget.blur(); resetTimer(); });
+    document.getElementById('poolReset').addEventListener('click', (e) => { e.currentTarget.blur(); manualReset(); });
     ['pro', 'con'].forEach(k => document.getElementById('poolSide_' + k).addEventListener('click', (e) => {
       e.currentTarget.blur();
       if (state.pool.active !== k) switchPoolSide(k);
@@ -1348,8 +1392,11 @@
   // 换边：切到对方（或指定一方）并重置单次发言；计时中接着跑，暂停时保持暂停
   function switchPoolSide(side) {
     if (curMode() !== 'pool') return;
+    tickAt(performance.now());
     if (state.pool.left <= 0) return;
     const next = side === 'pro' || side === 'con' ? side : (state.pool.active === 'pro' ? 'con' : 'pro');
+    if (next === state.pool.active) return;
+    rememberAction('换边');
     state.pool.active = next;
     resetPoolTurn();
     updatePoolActive();
@@ -1382,15 +1429,13 @@
     const turnEl = document.getElementById('poolTurn');
     const turn = Math.max(0, state.pool.turn);
     const warn = state.pool.left > 0 && turn <= 5;
-    if (turnEl) {
-      turnEl.textContent = String(Math.ceil(turn - 1e-6));
-      turnEl.className = 'pool-turn' + (warn ? ' warning' : '') + (state.pool.left <= 0 ? ' overtime' : '');
-    }
+    displayTime(turnEl, String(timer.countdown(turn)),
+      'pool-turn' + (warn ? ' warning' : '') + (state.pool.left <= 0 ? ' overtime' : ''), turn);
     const tf = document.getElementById('poolTurnFill');
     if (tf) { tf.style.width = Math.min(100, turn / cap * 100) + '%'; tf.className = 'pool-bar-fill' + (warn ? ' warning' : ''); }
-    const leftTxt = formatTime(Math.ceil(state.pool.left - 1e-6));
-    const l1 = document.getElementById('poolLeft'); if (l1) l1.textContent = leftTxt;
-    const l2 = document.getElementById('poolHeadLeft'); if (l2) l2.textContent = leftTxt;
+    const leftTxt = formatCountdown(state.pool.left);
+    displayTime(document.getElementById('poolLeft'), leftTxt);
+    displayTime(document.getElementById('poolHeadLeft'), leftTxt);
     const lf = document.getElementById('poolLeftFill');
     if (lf) lf.style.width = Math.min(100, Math.max(0, state.pool.left / stg.duration * 100)) + '%';
   }
@@ -1410,12 +1455,10 @@
       const conProg = document.getElementById('conProgress');
       const total = curDuration();
       if (proEl && !proEl.classList.contains('editing')) {
-        proEl.textContent = formatTime(state.duel.pro);
-        proEl.className = 'duel-time editable-time' + warnClass(state.duel.pro, total);
+        displayTime(proEl, formatCountdown(state.duel.pro), 'duel-time editable-time' + warnClass(state.duel.pro), state.duel.pro);
       }
       if (conEl && !conEl.classList.contains('editing')) {
-        conEl.textContent = formatTime(state.duel.con);
-        conEl.className = 'duel-time editable-time' + warnClass(state.duel.con, total);
+        displayTime(conEl, formatCountdown(state.duel.con), 'duel-time editable-time' + warnClass(state.duel.con), state.duel.con);
       }
       // 改过某一方的时间会改环节总时长，另一方可能超过 100%，要夹住
       if (proProg) proProg.style.width = Math.min(100, Math.max(0, state.duel.pro / total * 100)) + '%';
@@ -1428,8 +1471,7 @@
       const total = curDuration();
       const disp = document.getElementById('timeDisplay');
       if (disp && !disp.classList.contains('editing')) {
-        disp.textContent = formatTime(state.remaining);
-        disp.className = 'single-time editable-time' + warnClass(state.remaining, total);
+        displayTime(disp, formatCountdown(state.remaining), 'single-time editable-time' + warnClass(state.remaining), state.remaining);
       }
       const fill = document.getElementById('progressFill');
       if (fill) {
@@ -1437,11 +1479,11 @@
         fill.className = 'progress-fill' + (state.remaining <= 30 && state.remaining > 0 ? ' warning' : '');
       }
       const elapsed = document.getElementById('elapsedLabel');
-      if (elapsed) elapsed.textContent = '\u5df2\u7528 ' + formatTime(total - Math.max(0, state.remaining));
+      displayTime(elapsed, '已用 ' + formatTime(total - Math.max(0, state.remaining)));
     }
   }
 
-  function warnClass(sec, total) {
+  function warnClass(sec) {
     if (sec <= 0) return ' overtime';
     if (sec <= 30) return ' warning';
     return '';
@@ -1450,115 +1492,133 @@
   /* ---------------- Tick loop ---------------- */
   let rafId = null;
   function loop(ts) {
-    if (!state.running) { rafId = null; return; }
-    if (!state.lastTick) state.lastTick = ts;
+    rafId = null;
+    tickAt(ts);
+    if (state.running) rafId = requestAnimationFrame(loop);
+  }
+
+  // Only loop() schedules rAF. Controls and the projector can settle elapsed
+  // time on the same host timeline, without creating a second chain of frames.
+  function tickAt(ts) {
+    if (!state.running || ts <= state.lastTick) return;
+    // The first frame's timestamp can slightly predate the start event.
     const delta = (ts - state.lastTick) / 1000;
     state.lastTick = ts;
-
-    let prevWhole;
-    if (curMode() === 'pool') {
-      tickPool(delta);
-    } else if (curMode() === 'duel') {
-      const k = state.duel.active;
-      if (state.duel[k] <= 0) {
-        // 运行中切到了已归零的一方：不倒扣，按 duelFlow 接续或停下
-        handleTimeUp();
-      } else {
-        prevWhole = Math.ceil(state.duel[k]);
-        state.duel[k] = Math.max(0, state.duel[k] - delta);
-        checkBeeps(prevWhole, state.duel[k], curDuration());
-      }
+    const mode = curMode();
+    let step;
+    if (mode === 'pool') {
+      const previous = state.pool.active;
+      step = timer.pool(state.pool, delta, poolTurnCap(curStage()));
+      state.pool = step.clock;
+      if (previous !== state.pool.active && !step.stopped) updatePoolActive();
+    } else if (mode === 'duel') {
+      const previous = state.duel.active;
+      step = timer.duel(state.duel, delta, curDuelFlow() === 'relay');
+      state.duel = step.clock;
+      if (previous !== state.duel.active && !step.stopped) updateDuelActive();
     } else {
-      prevWhole = Math.ceil(state.remaining);
-      state.remaining = Math.max(0, state.remaining - delta);
-      checkBeeps(prevWhole, state.remaining, curDuration());
+      step = timer.single(state.remaining, delta);
+      state.remaining = step.clock;
     }
+
+    if (step.cue === 'end') { beepEnd(); flashScreen(); }
+    else if (step.cue === 'warning') beep30();
+    else if (step.cue === 'tick') beepTick();
     updateTimes();
-    if (!state.running) { rafId = null; return; }
-    rafId = requestAnimationFrame(loop);
-  }
-
-  function tickPool(delta) {
-    const p = state.pool;
-    if (p.left <= 0) { handleTimeUp(); return; }
-    const prevTurn = Math.ceil(p.turn - 1e-6);
-    p.left = Math.max(0, p.left - delta);
-    p.turn = Math.max(0, p.turn - delta);
-    if (p.turn > p.left) p.turn = p.left;
-    if (p.left <= 0) {
-      p.turn = 0;
-      beepEnd(); flashScreen();
-      handleTimeUp();
-      return;
-    }
-    const nowTurn = Math.ceil(p.turn - 1e-6);
-    if (nowTurn !== prevTurn && nowTurn <= 5 && nowTurn > 0) beepTick();
-    if (p.turn <= 0) {
-      // 单次发言到点：自动换边、重置，继续跑
-      beep30();
-      p.active = p.active === 'pro' ? 'con' : 'pro';
-      resetPoolTurn();
-      updatePoolActive();
-    }
-  }
-
-  function checkBeeps(prev, now, total) {
-    const prevSec = Math.ceil(prev);
-    const nowSec = Math.ceil(now);
-    if (prevSec === nowSec) return;
-    // 30s warning
-    if (prevSec === 31 && nowSec <= 30 && nowSec > 0) {
-      beep30();
-    }
-    // last 10s ticks
-    if (nowSec <= 10 && nowSec > 0 && prevSec !== nowSec) {
-      beepTick();
-    }
-    // zero
-    if (prevSec > 0 && nowSec <= 0) {
-      beepEnd();
-      flashScreen();
-      handleTimeUp();
-    }
-  }
-
-  function handleTimeUp() {
-    if (curMode() === 'pool') {
+    if (step.stopped) {
       state.running = false;
       updateStartButton();
-      updatePoolActive();
-      updateTimes();
-      if (state.autoFlow) setTimeout(() => nextStage(), 1200);
-      return;
-    }
-    if (curMode() === 'duel') {
-      const other = state.duel.active === 'pro' ? 'con' : 'pro';
-      if (curDuelFlow() === 'relay' && state.duel[other] > 0) {
-        // 交锋：自动接续还有时间的一方，整体继续跑
-        state.duel.active = other;
-        updateDuelActive();
-        updateTimes();
-      } else {
-        // 独立：停下，对方剩余时间原地保留，要用时点它或按 1/2 再开始
-        state.running = false;
-        updateStartButton();
-        updateDuelActive();
-      }
-    } else {
-      state.running = false;
-      updateStartButton();
-      if (state.autoFlow) {
-        setTimeout(() => nextStage(), 1200);
+      if (mode === 'pool') updatePoolActive();
+      if (mode === 'duel') updateDuelActive();
+      if (mode !== 'duel' && state.autoFlow) {
+        const finished = curStage();
+        const next = nextStageTarget();
+        autoAdvance.arm(() => state.autoFlow && !state.running && activeRemaining() === 0
+          && curStage() === finished && nextStageTarget() === next, () => setCurrent(next.id, false));
       }
     }
   }
+
+  // A visible projector can wake a throttled host, but cannot supply a clock
+  // value, change the stage or edit the match. The snapshot has no live refs.
+  window.DebateProjectorPulse = () => {
+    const now = performance.now();
+    if (state.running && (document.hidden || now - state.lastTick > 50)) tickAt(now);
+  };
+  window.DebateProjectorState = () => {
+    const timed = state.stages.filter(s => !isTimerless(s.type));
+    return {
+      id: state.currentId, name: curName(), mode: curMode(), theme: state.theme,
+      topic: state.topic, matchStage: state.matchStage, proName: state.proName, conName: state.conName,
+      running: state.running, duration: curDuration(), remaining: state.remaining,
+      duel: { ...state.duel }, duelFlow: curDuelFlow(),
+      pool: { ...state.pool }, turnCap: poolTurnCap(curStage()),
+      index: timed.indexOf(curStage()) + 1, total: timed.length, nextName: nextStageTarget().name,
+    };
+  };
 
   function flashScreen() {
+    if (state.theme === 'flip') return;
     const f = document.getElementById('flash');
     f.classList.add('on');
     setTimeout(() => f.classList.remove('on'), 180);
     setTimeout(() => f.classList.add('on'), 320);
     setTimeout(() => f.classList.remove('on'), 520);
+  }
+
+  /* ---------------- One-step judge correction ---------------- */
+  // Store only timer runtimes. Never serialize undo, match settings or voting
+  // data. A stage jump must also roll back time spent on the wrong stage.
+  let lastAction = null;
+  function showUndo(message) {
+    const button = document.getElementById('btnUndo');
+    const status = document.getElementById('undoStatus');
+    if (button) {
+      button.disabled = !lastAction;
+      button.title = lastAction ? '撤销' + message + '，恢复后暂停 (Z)' : '暂无可撤销的操作';
+    }
+    if (status) status.textContent = message;
+  }
+
+  function clearUndo() {
+    lastAction = null;
+    showUndo('');
+  }
+
+  function rememberAction(label, resetSide) {
+    saveCurrentRuntime();
+    const clocks = [];
+    for (const stage of state.stages) {
+      if (!isTimerless(stage.type) && runtimeCache[stage.id]) {
+        clocks.push([stage.id, { ...runtimeCache[stage.id] }]);
+      }
+    }
+    lastAction = { id: state.currentId, clocks };
+    const active = curMode() === 'duel' ? state.duel.active : curMode() === 'pool' ? state.pool.active : null;
+    const detail = label === '跳转' ? curName() : active ? SIDE_LABEL[resetSide || active] : '';
+    const time = isTimerless(curMode()) ? '' : formatCountdown(resetSide ? state.duel[resetSide] : activeRemaining());
+    showUndo(label + ' · ' + [detail, time].filter(Boolean).join(' '));
+  }
+
+  function undoAction() {
+    if (!lastAction) return;
+    autoAdvance.cancel();
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = null;
+    state.running = false;
+    const { id, clocks } = lastAction;
+    lastAction = null;
+    clearRuntimeCache();
+    for (const [key, clock] of clocks) runtimeCache[key] = clock;
+    restoreStage(id);
+    showUndo(isTimerless(curMode()) ? '已撤销' : '已撤销 · 已暂停');
+  }
+
+  function manualReset() {
+    if (isTimerless(curMode())) return;
+    tickAt(performance.now());
+    rememberAction('重置');
+    resetTimer();
   }
 
   /* ---------------- Controls ---------------- */
@@ -1570,28 +1630,44 @@
   function toggleRun() {
     if (isTimerless(curMode())) return;
     ensureAudio();
+    tickAt(performance.now());
     // 时间到后不再继续计时：已归零的计时器不能再开始，只能重置
     if (!state.running && activeRemaining() <= 0) { updateStartButton(); return; }
+    autoAdvance.cancel();
     state.running = !state.running;
-    state.lastTick = 0;
-    if (state.running && !rafId) rafId = requestAnimationFrame(loop);
+    if (state.running && !lastAction) showUndo('');
+    state.lastTick = performance.now();
+    if (state.running && rafId === null) rafId = requestAnimationFrame(loop);
     updateStartButton();
     if (curMode() === 'duel') updateDuelActive();
     if (curMode() === 'pool') updatePoolActive();
   }
 
-  // 手机底栏的「切换」：只换发言方。计时中换过去接着跑，暂停时不自动开始
+  // 底栏的「切换」：只换发言方。计时中换过去接着跑，暂停时不自动开始
   function switchDuelSide() {
     if (curMode() === 'pool') { switchPoolSide(); return; }
     if (curMode() !== 'duel') return;
+    tickAt(performance.now());
+    rememberAction('换边');
     state.duel.active = state.duel.active === 'pro' ? 'con' : 'pro';
     updateDuelActive();
   }
 
+  function selectDuelSide(side) {
+    tickAt(performance.now());
+    if (state.duel.active !== side) {
+      rememberAction('换边');
+      state.duel.active = side;
+    }
+    if (!state.running) toggleRun();
+    updateDuelActive();
+  }
+
   function resetTimer() {
+    autoAdvance.cancel();
     state.running = false;
-    updateStartButton();
     if (isTimerless(curMode())) {
+      updateStartButton();
       updateTimes();
       return;
     }
@@ -1612,15 +1688,25 @@
       const rt = getRuntime(curStage().id);
       rt.remaining = state.remaining;
     }
+    updateStartButton();
     updateTimes();
     if (curMode() === 'duel') updateDuelActive();
     if (curMode() === 'pool') updatePoolActive();
   }
 
-  function setCurrent(id) {
+  function setCurrent(id, manual = true) {
     if (!state.stages.find(s => s.id === id)) return;
-    // Save current runtime to cache
-    saveCurrentRuntime();
+    tickAt(performance.now());
+    autoAdvance.cancel();
+    if (manual && id !== state.currentId) rememberAction('跳转');
+    else {
+      saveCurrentRuntime();
+      if (!manual) clearUndo();
+    }
+    restoreStage(id);
+  }
+
+  function restoreStage(id) {
     state.currentId = id;
     state.running = false;
     // Restore from cache (preserves remaining)
@@ -1665,10 +1751,12 @@
     }
   }
 
-  function nextStage() {
+  function nextStageTarget() {
     const i = state.stages.findIndex(s => s.id === state.currentId);
-    const n = (i + 1) % state.stages.length;
-    setCurrent(state.stages[n].id);
+    return state.stages[(i + 1) % state.stages.length];
+  }
+  function nextStage() {
+    setCurrent(nextStageTarget().id);
   }
   function prevStage() {
     const i = state.stages.findIndex(s => s.id === state.currentId);
@@ -1851,11 +1939,17 @@
     dots.innerHTML = '';
     const curIdx = state.stages.findIndex(s => s.id === state.currentId);
     state.stages.forEach((stg, i) => {
+      if (isTimerless(stg.type)) return;
       const d = document.createElement('div');
       d.className = 'flow-dot' + (i === curIdx ? ' current' : i < curIdx ? ' done' : '');
       d.title = stg.name;
       dots.appendChild(d);
     });
+    const timed = state.stages.filter(s => !isTimerless(s.type));
+    const counter = document.getElementById('stageCounter');
+    if (counter) counter.textContent = isTimerless(curMode()) ? '' : (timed.indexOf(curStage()) + 1) + ' / ' + timed.length;
+    const next = document.getElementById('nextStageName');
+    if (next) next.textContent = nextStageTarget().name;
     const ft = document.getElementById('flowText');
     if (ft) ft.textContent = '流程：' + state.stages.map(s => s.name).join(' → ');
   }
@@ -1863,6 +1957,7 @@
   // pill: 从设置抽屉点的就只同步那一个 pill；从计时页点的则重绘抽屉列表
   function toggleDuelFlow(stg, pill) {
     if (!stg || stg.type !== 'duel') return;
+    clearUndo();
     stg.duelFlow = duelFlowOf(stg) === 'solo' ? 'relay' : 'solo';
     const flow = duelFlowOf(stg);
     const btn = stg.id === state.currentId && document.getElementById('duelFlowToggle');
@@ -1886,6 +1981,7 @@
     pill.textContent = duelFlowLabel(flow);
     pill.disabled = !isDuel;
     pill.title = isDuel ? duelFlowTitle(flow) : '';
+    pill.setAttribute('aria-label', duelFlowLabel(flow) + '，点击切换计时方式');
     // 单计时 / 首页保留占位，避免各行宽度跳动
     pill.style.visibility = isDuel ? 'visible' : 'hidden';
   }
@@ -1905,18 +2001,19 @@
       const typeTitle = isCover ? '\u9996\u9875\u4e0d\u53c2\u4e0e\u8ba1\u65f6' : isVote ? '\u6295\u7968\u73af\u8282\u4e0d\u53c2\u4e0e\u8ba1\u65f6\uff0c\u4f4d\u7f6e\u56fa\u5b9a' : stg.type === 'pool' ? ('共用时间池：双方共用总时长，单次发言上限 ' + poolTurnCap(stg) + ' 秒（点击改为单计时）') : '\u5207\u6362\u7c7b\u578b';
       row.innerHTML = `
         <span class="stage-grip">⋮⋮</span>
-        <input class="stage-name-input" value="${escapeHtml(stg.name)}" maxlength="10" ${isVote ? 'disabled' : ''}>
-        <button class="stage-type-pill" data-type="${stg.type}" title="${typeTitle}" ${locked ? 'disabled' : ''}>${typeLabel}</button>
+        <input class="stage-name-input" aria-label="第${idx + 1}行环节名称" value="${escapeHtml(stg.name)}" maxlength="10" ${isVote ? 'disabled' : ''}>
+        <button class="stage-type-pill" aria-label="第${idx + 1}行：${typeLabel}${locked ? '' : '计时，点击切换类型'}" data-type="${stg.type}" title="${typeTitle}" ${locked ? 'disabled' : ''}>${typeLabel}</button>
         <button class="stage-flow-pill"></button>
-        <input type="number" class="stage-dur-input" value="${stg.duration}" min="0" step="10" ${locked ? 'disabled' : ''}>
+        <input type="number" class="stage-dur-input" aria-label="第${idx + 1}行时长（秒）" value="${stg.duration}" min="0" step="10" ${locked ? 'disabled' : ''}>
         <span style="font-size:10px;color:var(--ink-3);font-family:'JetBrains Mono',monospace;">s</span>
-        <button class="stage-del" title="\u5220\u9664" ${locked ? 'disabled' : ''}>\u00d7</button>
+        <button class="stage-del" aria-label="删除第${idx + 1}行" title="\u5220\u9664" ${locked ? 'disabled' : ''}>\u00d7</button>
       `;
       const flowPill = row.querySelector('.stage-flow-pill');
       syncFlowPill(flowPill, stg);
       // name
       row.querySelector('.stage-name-input').addEventListener('input', (e) => {
         if (isVote) return;
+        clearUndo();
         stg.name = e.target.value.slice(0, 10) || '环节';
         // 没手动设过交锋/独立的环节，默认值跟着名字走
         syncFlowPill(flowPill, stg);
@@ -1929,16 +2026,20 @@
       // type toggle
       row.querySelector('.stage-type-pill').addEventListener('click', (e) => {
         if (locked) return;
+        if (stg.id === state.currentId && !allowSettingsEdit('切换当前环节的计时类型')) return;
+        clearUndo();
         stg.type = stg.type === 'duel' || stg.type === 'pool' ? 'single' : 'duel';
         delete stg.turn; delete stg.tag;
         delete runtimeCache[stg.id];
         renderStagesList(); renderModeTabs(); updateFlowDots();
+        list.children[idx].querySelector('.stage-type-pill').focus({ preventScroll: true });
         if (stg.id === state.currentId) { resetTimer(); renderStage(); }
         saveState();
       });
       // duration
       row.querySelector('.stage-dur-input').addEventListener('change', (e) => {
         if (locked) return;
+        clearUndo();
         const v = Math.max(10, parseInt(e.target.value) || 10);
         stg.duration = v; e.target.value = v;
         // invalidate cache so the new duration takes effect
@@ -1949,6 +2050,8 @@
       // delete
       row.querySelector('.stage-del').addEventListener('click', () => {
         if (locked) return;
+        if (stg.id === state.currentId && !allowSettingsEdit('删除当前环节')) return;
+        clearUndo();
         if (state.stages.length <= 1) return;
         const wasCurrent = stg.id === state.currentId;
         state.stages = state.stages.filter(s => s.id !== stg.id);
@@ -1993,6 +2096,13 @@
   }
 
   /* ---------------- Preset storage ---------------- */
+  function allowSettingsEdit(action) {
+    if (!state.running) return true;
+    const notice = document.getElementById('settingsNotice');
+    if (notice) notice.textContent = '正在计时。请关闭设置并暂停后，再' + action + '。';
+    return false;
+  }
+
   function clearRuntimeCache() {
     Object.keys(runtimeCache).forEach(k => delete runtimeCache[k]);
   }
@@ -2148,6 +2258,7 @@
   function loadBuiltInPreset(name) {
     const preset = BUILT_IN_PRESETS.find(p => p.name === name);
     if (!preset) return;
+    if (!allowSettingsEdit('套用赛制')) return;
     applyStageSet(preset.stages, preset.name);
     state.activePreset = preset.name; saveState(); updatePoolSizeVisibility();
   }
@@ -2155,6 +2266,7 @@
   function loadTimerPreset(id) {
     const preset = timerPresets.find(p => p.id === id);
     if (!preset) return;
+    if (!allowSettingsEdit('套用计时器')) return;
     state.running = false;
     state.stages = cloneStages(preset.stages);
     state.activePreset = null; updatePoolSizeVisibility();
@@ -2312,6 +2424,7 @@
     if (!text) { setShareStatus('先粘贴赛制代码'); return; }
     const stages = decodeFormat(text);
     if (!stages) { setShareStatus('认不出这段代码'); return; }
+    if (!allowSettingsEdit('导入赛制')) return;
     const topic = stages.topic;
     applyStageSet(stages, '分享的赛制');
     state.activePreset = null; saveState(); updatePoolSizeVisibility();
@@ -2328,8 +2441,56 @@
   /* ---------------- Drawer ---------------- */
   const drawer = document.getElementById('drawer');
   const overlay = document.getElementById('overlay');
-  function openDrawer() { setStagePanel(false); setBellPanel(false); drawer.classList.add('open'); overlay.classList.add('show'); }
-  function closeDrawer() { drawer.classList.remove('open'); overlay.classList.remove('show'); }
+  const settingsButton = document.getElementById('btnSettings');
+  const closeSettings = document.getElementById('drawerClose');
+  const shortcuts = document.getElementById('shortcutPanel');
+
+  // 主界面和抽屉共用同一个快捷键弹层。旧浏览器仍在抽屉底部显示静态说明。
+  if (typeof shortcuts.showPopover === 'function') document.body.appendChild(shortcuts);
+
+  function openDrawer() {
+    document.getElementById('settingsNotice').textContent = '';
+    setStagePanel(false);
+    setBellPanel(false);
+    document.getElementById('app').inert = true;
+    drawer.inert = false;
+    drawer.classList.add('open');
+    overlay.classList.add('show');
+    settingsButton.setAttribute('aria-expanded', 'true');
+    closeSettings.focus({ preventScroll: true });
+  }
+
+  function closeDrawer() {
+    // Esc 不会像点击关闭按钮一样自动提交数字框，先触发 change。
+    if (drawer.contains(document.activeElement)) document.activeElement.blur();
+    if (typeof shortcuts.hidePopover === 'function' && shortcuts.matches(':popover-open')) shortcuts.hidePopover();
+    drawer.classList.remove('open');
+    overlay.classList.remove('show');
+    drawer.inert = true;
+    document.getElementById('app').inert = false;
+    settingsButton.setAttribute('aria-expanded', 'false');
+    settingsButton.focus({ preventScroll: true });
+  }
+
+  function keepDrawerFocus(e) {
+    // 环节和赛制可以动态增删，按 Tab 时才确定边界。
+    // 只需确定末尾的可见控件，无需每次 Tab 都读取所有环节的样式。
+    const last = Array.from(drawer.querySelectorAll('button:enabled, input:enabled')).reverse()
+      .find(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
+    if (e.shiftKey && e.target === closeSettings) {
+      e.preventDefault();
+      last.focus();
+    } else if ((!e.shiftKey && e.target === last) || !drawer.contains(e.target)) {
+      e.preventDefault();
+      closeSettings.focus({ preventScroll: true });
+    }
+  }
+
+  function syncSwitch(id, on) {
+    const control = document.getElementById(id);
+    control.classList.toggle('on', on);
+    control.setAttribute('aria-checked', String(!!on));
+  }
 
   /* ---------------- 开启观众投票 ----------------
      只是把 vote-pre / vote-final 两个特殊环节和 vote-host.js 那一整套 UI
@@ -2340,8 +2501,7 @@
     if (window.VoteHost && typeof window.VoteHost.setEnabled === 'function') {
       window.VoteHost.setEnabled(state.voteEnabled);
     }
-    const swVote = document.getElementById('swVoteEnabled');
-    if (swVote) swVote.classList.toggle('on', state.voteEnabled);
+    syncSwitch('swVoteEnabled', state.voteEnabled);
     if (initial) return;
     if (!state.stages.find(s => s.id === state.currentId)) state.currentId = state.stages[0].id;
     renderStagesList();
@@ -2353,14 +2513,16 @@
   }
 
   /* ---------------- Theme + font ---------------- */
-  const THEMES = ['neo', 'arena', 'academy', 'soft', 'broadcast', 'terminal', 'poster'];
+  const THEMES = ['neo', 'arena', 'academy', 'soft', 'broadcast', 'terminal', 'poster', 'flip'];
   function applyTheme() {
     // 旧版的 warm / dark / paper 已下线，存档里的旧值统一落到默认主题
     if (THEMES.indexOf(state.theme) < 0) state.theme = THEMES[0];
     document.body.dataset.theme = state.theme;
     document.documentElement.style.setProperty('--font-scale', state.fontScale);
     document.querySelectorAll('#themeGroup .chip').forEach(c => {
-      c.classList.toggle('active', c.dataset.theme === state.theme);
+      const selected = c.dataset.theme === state.theme;
+      c.classList.toggle('active', selected);
+      c.setAttribute('aria-pressed', String(selected));
     });
     document.querySelectorAll('#fontGroup .chip').forEach(c => {
       c.classList.toggle('active', parseFloat(c.dataset.scale) === state.fontScale);
@@ -2375,14 +2537,14 @@
   function applyInputs() {
     document.getElementById('proName').value = state.proName;
     document.getElementById('conName').value = state.conName;
-    document.getElementById('swSound').classList.toggle('on', state.sound);
-    document.getElementById('swTick').classList.toggle('on', state.tick);
+    syncSwitch('swSound', state.sound);
+    syncSwitch('swTick', state.tick);
     const pct = Math.round(clampVolume(state.volume) * 100);
     document.getElementById('volumeRange').value = pct;
     document.getElementById('volumeRange').style.setProperty('--val', pct + '%');
     document.getElementById('volumeValue').textContent = pct + '%';
-    document.getElementById('swAutoFlow').classList.toggle('on', state.autoFlow);
-    document.getElementById('swVoteEnabled').classList.toggle('on', state.voteEnabled);
+    syncSwitch('swAutoFlow', state.autoFlow);
+    syncSwitch('swVoteEnabled', state.voteEnabled);
     const iconSound = document.getElementById('iconSound');
     const btnSound = document.getElementById('btnSound');
     btnSound.classList.toggle('active', state.sound);
@@ -2441,16 +2603,26 @@
     document.getElementById('btnStart').addEventListener('click', toggleRun);
     document.getElementById('btnPrev').addEventListener('click', prevStage);
     document.getElementById('btnNext').addEventListener('click', nextStage);
-    // 这两个只在手机的双计时页显示，顶替上一 / 下一环节（换环节用顶部导航）
     document.getElementById('btnSwitch').addEventListener('click', switchDuelSide);
-    document.getElementById('btnResetAll').addEventListener('click', resetTimer);
+    document.getElementById('btnResetAll').addEventListener('click', manualReset);
+    const undo = document.getElementById('btnUndo');
+    if (undo) undo.addEventListener('click', undoAction);
+    clearUndo();
     const topicEl = document.getElementById('topicInput');
     if (topicEl) {
       topicEl.value = state.topic || '';
       topicEl.addEventListener('input', e => { state.topic = e.target.value; syncCoverFields(); saveState(); });
     }
-    document.getElementById('btnSettings').addEventListener('click', openDrawer);
-    document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+    settingsButton.addEventListener('click', openDrawer);
+    closeSettings.addEventListener('click', closeDrawer);
+    drawer.querySelectorAll('[data-jump]').forEach(button => {
+      button.addEventListener('click', () => {
+        document.getElementById('settingsNotice').textContent = '';
+        const heading = document.getElementById(button.dataset.jump);
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: 'start' });
+      });
+    });
     overlay.addEventListener('click', closeDrawer);
 
     document.getElementById('chooseBackground').addEventListener('click', () => {
@@ -2472,7 +2644,7 @@
       const b = e.target.closest('.chip');
       if (!b) return;
       state.theme = b.dataset.theme;
-      applyTheme(); saveState();
+      applyTheme(); updateTimes(); saveState();
     });
 
     document.getElementById('fontGroup').addEventListener('click', (e) => {
@@ -2519,6 +2691,7 @@
       state.tick = !state.tick; applyInputs(); saveState();
     });
     document.getElementById('swAutoFlow').addEventListener('click', () => {
+      autoAdvance.cancel();
       state.autoFlow = !state.autoFlow; applyInputs(); saveState();
     });
     document.getElementById('swVoteEnabled').addEventListener('click', () => {
@@ -2527,7 +2700,24 @@
       applyVoteEnabled();
     });
 
+    // Tab moves focus, not stages. Space activates a keyboard-focused button;
+    // after a pointer click it remains the presenter's play/pause shortcut.
+    let tabFocus = false;
+    document.addEventListener('pointerdown', () => { tabFocus = false; });
     document.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey) return;
+      const undoKey = e.key.toLowerCase() === 'z' && !e.shiftKey;
+      if ((e.ctrlKey || e.metaKey) && !undoKey) return;
+      const helpOpen = typeof shortcuts.showPopover === 'function' && shortcuts.matches(':popover-open');
+      if (e.key === 'Tab') {
+        tabFocus = true;
+        if (helpOpen) {
+          e.preventDefault();
+          shortcuts.querySelector('button').focus();
+        } else if (drawer.classList.contains('open')) keepDrawerFocus(e);
+        return;
+      }
+      if (helpOpen) return;
       if (e.key === 'Escape' && isBellPanelOpen()) { setBellPanel(false); return; }
       if (e.key === 'Escape' && isStagePanelOpen()) { setStagePanel(false); return; }
       if (isBellPanelOpen() && e.target && e.target.closest && e.target.closest('#bellPanel') && (e.code === 'Space' || e.key === 'Enter')) {
@@ -2538,9 +2728,22 @@
         if (e.key === 'Escape') closeDrawer();
         return;
       }
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (e.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+      if (e.repeat) {
+        if (e.code === 'Space' || e.key === 'Enter') e.preventDefault();
+        return;
+      }
+      if (undoKey) {
+        const votes = document.getElementById('votePanel');
+        if (lastAction && !(votes && votes.classList.contains('open'))) {
+          e.preventDefault();
+          undoAction();
+        }
+        return;
+      }
+      if (e.target.tagName === 'BUTTON' && (e.key === 'Enter' || (e.code === 'Space' && tabFocus))) return;
       if (e.code === 'Space') { e.preventDefault(); toggleRun(); }
-      else if (e.key.toLowerCase() === 'r') resetTimer();
+      else if (e.key.toLowerCase() === 'r') manualReset();
       else if (e.key === ',' || e.key === '<' || e.key === 'ArrowLeft') { e.preventDefault(); prevStage(); }
       else if (e.key === '.' || e.key === '>' || e.key === 'ArrowRight') { e.preventDefault(); nextStage(); }
       else if (curMode() === 'pool' && (e.key === '1' || e.key === '2')) {
@@ -2549,17 +2752,10 @@
         if (!state.running) toggleRun();
       }
       else if (curMode() === 'pool' && (e.key.toLowerCase() === 's' || e.key === 'Enter')) { e.preventDefault(); switchPoolSide(); }
-      else if (e.key === '1' && curMode() === 'duel') {
-        state.duel.active = 'pro';
-        if (!state.running) toggleRun();
-        updateDuelActive();
+      else if ((e.key === '1' || e.key === '2') && curMode() === 'duel') {
+        selectDuelSide(e.key === '1' ? 'pro' : 'con');
       }
-      else if (e.key === '2' && curMode() === 'duel') {
-        state.duel.active = 'con';
-        if (!state.running) toggleRun();
-        updateDuelActive();
-      }
-      else if (e.key === 'Tab') { e.preventDefault(); nextStage(); }
+      else if (curMode() === 'duel' && e.key.toLowerCase() === 's') { e.preventDefault(); switchDuelSide(); }
       else if (e.key.toLowerCase() === 'f') toggleFullscreen();
       else if (e.key.toLowerCase() === 'm') {
         state.sound = !state.sound; applyInputs(); saveState();
