@@ -37,9 +37,48 @@
     }
     [data-flap] > .flap-digit::after {
       content: ""; position: absolute; top: 50%; inset-inline: 0;
-      height: max(1px, .012em); background: #081a16; opacity: .88;
+      height: max(1px, .012em); background: #081a16; opacity: .88; z-index: 2;
     }
     [data-flap] > .flap-colon { width: .245em; background: none; border: 0; }
+    .flap-motion {
+      position: absolute; inset: 0; z-index: 1; pointer-events: none; perspective: 4em;
+      border-radius: inherit; overflow: clip;
+    }
+    .flap-leaf {
+      position: absolute; inset-inline: 0; height: 50%; overflow: hidden;
+      backface-visibility: hidden;
+    }
+    .flap-leaf::before {
+      content: attr(data-digit); position: absolute; inset-inline: 0;
+      display: grid; place-items: center; height: 200%;
+    }
+    .flap-fall {
+      top: 0; background: #263e36; transform-origin: center bottom;
+      animation: flap-fall 150ms ease-in both;
+    }
+    .flap-fall::before { top: 0; }
+    .flap-hold, .flap-rise { bottom: 0; background: #20372f; }
+    .flap-hold::before, .flap-rise::before { bottom: 0; }
+    .flap-hold { animation: flap-hold 150ms steps(1, end) both; }
+    .flap-rise { transform-origin: center top; animation: flap-rise 150ms ease-out both; }
+    @keyframes flap-fall {
+      0% { transform: rotateX(0); opacity: 1; }
+      46% { opacity: 1; }
+      48%, 100% { transform: rotateX(-90deg); opacity: 0; }
+    }
+    @keyframes flap-hold {
+      0%, 48% { opacity: 1; }
+      49%, 100% { opacity: 0; }
+    }
+    @keyframes flap-rise {
+      0%, 48% { transform: rotateX(90deg); opacity: 0; }
+      49% { transform: rotateX(90deg); opacity: 1; }
+      100% { transform: rotateX(0); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .flap-motion { display: none; }
+      .flap-leaf { animation: none; }
+    }
   </style>
 </head>
 <body data-theme="neo">

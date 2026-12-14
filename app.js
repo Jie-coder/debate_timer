@@ -549,12 +549,30 @@
     return formatTime(timer.countdown(seconds));
   }
 
-  // A static, non-flashing split clock. The projection uses the very same
-  // renderer and its own DOM; neither window creates a second countdown.
+  function animateFlap(tile, previous, next) {
+    const doc = tile.ownerDocument;
+    const motion = doc.createElement('span');
+    motion.className = 'flap-motion';
+    motion.setAttribute('aria-hidden', 'true');
+    for (const [name, digit] of [['hold', previous], ['fall', previous], ['rise', next]]) {
+      const leaf = doc.createElement('span');
+      leaf.className = 'flap-leaf flap-' + name;
+      leaf.dataset.digit = digit;
+      motion.appendChild(leaf);
+    }
+    const finish = () => motion.remove();
+    motion.lastElementChild.addEventListener('animationend', finish, { once: true });
+    motion.lastElementChild.addEventListener('animationcancel', finish, { once: true });
+    tile.appendChild(motion);
+  }
+
+  // The animation only decorates an already-updated digit. Both windows use
+  // the same renderer and the same countdown; skipped seconds snap into place.
   function flipFace(el, text, seconds, enabled) {
     if (!enabled) {
       if (el.dataset.flap) {
         delete el.dataset.flap;
+        delete el.dataset.flapSecond;
         el.removeAttribute('aria-label');
         el.removeAttribute('role');
         el.style.removeProperty('--flap-scale');
@@ -563,7 +581,12 @@
       return;
     }
     if (el.dataset.flap && el.getAttribute('aria-label') === text && el.firstElementChild) return;
+    const tick = Math.ceil(Math.max(0, seconds));
+    const animate = el.dataset.flapSecond !== undefined &&
+      Number(el.dataset.flapSecond) === tick + 1 && el.children.length === text.length &&
+      !!el.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: no-preference)').matches;
     el.dataset.flap = seconds <= 10 ? 'cue' : 'normal';
+    el.dataset.flapSecond = String(tick);
     el.setAttribute('role', 'timer');
     el.setAttribute('aria-label', text);
     if (el.children.length !== text.length) {
@@ -576,7 +599,10 @@
       }));
     }
     for (let i = 0; i < text.length; i++) {
-      if (el.children[i].textContent !== text[i]) el.children[i].textContent = text[i];
+      const tile = el.children[i], previous = tile.textContent, next = text[i];
+      if (previous === next) continue;
+      tile.textContent = next;
+      if (animate && /^\d$/.test(previous) && /^\d$/.test(next)) animateFlap(tile, previous, next);
     }
   }
   window.DebateFlipFace = flipFace;

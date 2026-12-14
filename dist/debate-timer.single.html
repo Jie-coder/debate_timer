@@ -5830,9 +5830,48 @@ body[data-theme="flip"] #flash { display:none; }
     }
     [data-flap] > .flap-digit::after {
       content: ""; position: absolute; top: 50%; inset-inline: 0;
-      height: max(1px, .012em); background: #081a16; opacity: .88;
+      height: max(1px, .012em); background: #081a16; opacity: .88; z-index: 2;
     }
     [data-flap] > .flap-colon { width: .245em; background: none; border: 0; }
+    .flap-motion {
+      position: absolute; inset: 0; z-index: 1; pointer-events: none; perspective: 4em;
+      border-radius: inherit; overflow: clip;
+    }
+    .flap-leaf {
+      position: absolute; inset-inline: 0; height: 50%; overflow: hidden;
+      backface-visibility: hidden;
+    }
+    .flap-leaf::before {
+      content: attr(data-digit); position: absolute; inset-inline: 0;
+      display: grid; place-items: center; height: 200%;
+    }
+    .flap-fall {
+      top: 0; background: #263e36; transform-origin: center bottom;
+      animation: flap-fall 150ms ease-in both;
+    }
+    .flap-fall::before { top: 0; }
+    .flap-hold, .flap-rise { bottom: 0; background: #20372f; }
+    .flap-hold::before, .flap-rise::before { bottom: 0; }
+    .flap-hold { animation: flap-hold 150ms steps(1, end) both; }
+    .flap-rise { transform-origin: center top; animation: flap-rise 150ms ease-out both; }
+    @keyframes flap-fall {
+      0% { transform: rotateX(0); opacity: 1; }
+      46% { opacity: 1; }
+      48%, 100% { transform: rotateX(-90deg); opacity: 0; }
+    }
+    @keyframes flap-hold {
+      0%, 48% { opacity: 1; }
+      49%, 100% { opacity: 0; }
+    }
+    @keyframes flap-rise {
+      0%, 48% { transform: rotateX(90deg); opacity: 0; }
+      49% { transform: rotateX(90deg); opacity: 1; }
+      100% { transform: rotateX(0); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .flap-motion { display: none; }
+      .flap-leaf { animation: none; }
+    }
   </style>
 </head>
 <body data-theme="neo">
@@ -7705,12 +7744,30 @@ body[data-theme="flip"] #flash { display:none; }
     return formatTime(timer.countdown(seconds));
   }
 
-  // A static, non-flashing split clock. The projection uses the very same
-  // renderer and its own DOM; neither window creates a second countdown.
+  function animateFlap(tile, previous, next) {
+    const doc = tile.ownerDocument;
+    const motion = doc.createElement('span');
+    motion.className = 'flap-motion';
+    motion.setAttribute('aria-hidden', 'true');
+    for (const [name, digit] of [['hold', previous], ['fall', previous], ['rise', next]]) {
+      const leaf = doc.createElement('span');
+      leaf.className = 'flap-leaf flap-' + name;
+      leaf.dataset.digit = digit;
+      motion.appendChild(leaf);
+    }
+    const finish = () => motion.remove();
+    motion.lastElementChild.addEventListener('animationend', finish, { once: true });
+    motion.lastElementChild.addEventListener('animationcancel', finish, { once: true });
+    tile.appendChild(motion);
+  }
+
+  // The animation only decorates an already-updated digit. Both windows use
+  // the same renderer and the same countdown; skipped seconds snap into place.
   function flipFace(el, text, seconds, enabled) {
     if (!enabled) {
       if (el.dataset.flap) {
         delete el.dataset.flap;
+        delete el.dataset.flapSecond;
         el.removeAttribute('aria-label');
         el.removeAttribute('role');
         el.style.removeProperty('--flap-scale');
@@ -7719,7 +7776,12 @@ body[data-theme="flip"] #flash { display:none; }
       return;
     }
     if (el.dataset.flap && el.getAttribute('aria-label') === text && el.firstElementChild) return;
+    const tick = Math.ceil(Math.max(0, seconds));
+    const animate = el.dataset.flapSecond !== undefined &&
+      Number(el.dataset.flapSecond) === tick + 1 && el.children.length === text.length &&
+      !!el.ownerDocument.defaultView?.matchMedia('(prefers-reduced-motion: no-preference)').matches;
     el.dataset.flap = seconds <= 10 ? 'cue' : 'normal';
+    el.dataset.flapSecond = String(tick);
     el.setAttribute('role', 'timer');
     el.setAttribute('aria-label', text);
     if (el.children.length !== text.length) {
@@ -7732,7 +7794,10 @@ body[data-theme="flip"] #flash { display:none; }
       }));
     }
     for (let i = 0; i < text.length; i++) {
-      if (el.children[i].textContent !== text[i]) el.children[i].textContent = text[i];
+      const tile = el.children[i], previous = tile.textContent, next = text[i];
+      if (previous === next) continue;
+      tile.textContent = next;
+      if (animate && /^\d$/.test(previous) && /^\d$/.test(next)) animateFlap(tile, previous, next);
     }
   }
   window.DebateFlipFace = flipFace;
